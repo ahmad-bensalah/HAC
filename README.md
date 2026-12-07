@@ -11,7 +11,6 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/ahmad-bensalah/HAC/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/ahmad-bensalah/HAC?label=release&color=2ea44f"></a>
   <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-blue"></a>
   <img alt="Infrastructure as Code" src="https://img.shields.io/badge/IaC-Terraform%20%2B%20Ansible-5C4EE5">
 </p>
