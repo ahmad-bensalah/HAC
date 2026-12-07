@@ -1,0 +1,114 @@
+---
+# roles/common/tasks/main.yml
+# Runs on every node (master + datanodes).
+
+- name: Update apt cache
+  apt:
+    update_cache: yes
+    cache_valid_time: 3600
+
+- name: Install OpenJDK {{ java_version }} and basic tools
+  apt:
+    name:
+      - "openjdk-{{ java_version }}-jdk"
+      - openssh-server
+      - rsync
+      - acl
+    state: present
+
+- name: Create hadoop group
+  group:
+    name: "{{ hadoop_user }}"
+    state: present
+
+- name: Create hadoop user
+  user:
+    name: "{{ hadoop_user }}"
+    group: "{{ hadoop_user }}"
+    shell: /bin/bash
+    create_home: yes
+    home: "{{ hadoop_install_dir }}"
+
+- name: Remove the 127.0.x.x mapping of this node's hostname (Hadoop would bind to loopback)
+  lineinfile:
+    path: /etc/hosts
+    regexp: '^127\.0\.[0-9]+\.[0-9]+\s+{{ inventory_hostname }}(\s|$)'
+    state: absent
+
+- name: Add all cluster nodes to /etc/hosts
+  lineinfile:
+    path: /etc/hosts
+    regexp: '\s{{ item }}$'
+    line: "{{ hostvars[item].ansible_host }} {{ item }}"
+    state: present
+  loop: "{{ groups['hadoop_cluster'] }}"
+
+# Proxmox cloud-init (manage_etc_hosts: true) rebuilds /etc/hosts from this
+# template at every boot. Fix the template too, or a reboot brings back the
+# 127.0.1.1 mapping and removes the cluster nodes.
+- name: Check for the cloud-init /etc/hosts template
+  stat:
+    path: /etc/cloud/templates/hosts.debian.tmpl
+  register: cloud_hosts_tmpl
+
+- name: Remove the 127.0.1.1 hostname line from the cloud-init hosts template
+  lineinfile:
+    path: /etc/cloud/templates/hosts.debian.tmpl
+    regexp: '^127\.0\.1\.1\s'
+    state: absent
+  when: cloud_hosts_tmpl.stat.exists
+
+- name: Add all cluster nodes to the cloud-init hosts template
+  blockinfile:
+    path: /etc/cloud/templates/hosts.debian.tmpl
+    marker: "# {mark} HADOOP CLUSTER NODES (Ansible)"
+    block: |
+      {% for host in groups['hadoop_cluster'] %}
+      {{ hostvars[host].ansible_host }} {{ host }}
+      {% endfor %}
+  when: cloud_hosts_tmpl.stat.exists
+
+- name: Ensure .ssh directory exists for hadoop user
+  file:
+    path: "{{ hadoop_install_dir }}/.ssh"
+    state: directory
+    owner: "{{ hadoop_user }}"
+    group: "{{ hadoop_user }}"
+    mode: "0700"
+
+# delegate_to + run_once: always done on master, even with --limit datanode1.
+- name: Generate SSH keypair for hadoop user (on master)
+  become_user: "{{ hadoop_user }}"
+  command: ssh-keygen -t rsa -b 4096 -f {{ hadoop_install_dir }}/.ssh/id_rsa -N ""
+  args:
+    creates: "{{ hadoop_install_dir }}/.ssh/id_rsa"
+  delegate_to: "{{ groups['masters'][0] }}"
+  run_once: true
+
+- name: Read master's public key
+  slurp:
+    src: "{{ hadoop_install_dir }}/.ssh/id_rsa.pub"
+  delegate_to: "{{ groups['masters'][0] }}"
+  run_once: true
+  register: master_pubkey_raw
+
+- name: Share master's public key with every host in the play
+  set_fact:
+    master_pubkey: "{{ master_pubkey_raw.content | b64decode }}"
+
+- name: Authorize master's key on every node (self + datanodes)
+  authorized_key:
+    user: "{{ hadoop_user }}"
+    key: "{{ master_pubkey }}"
+    state: present
+
+- name: Disable strict host key checking for hadoop user's own ssh client
+  copy:
+    dest: "{{ hadoop_install_dir }}/.ssh/config"
+    owner: "{{ hadoop_user }}"
+    group: "{{ hadoop_user }}"
+    mode: "0600"
+    content: |
+      Host *
+        StrictHostKeyChecking no
+        UserKnownHostsFile /dev/null

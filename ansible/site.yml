@@ -1,0 +1,87 @@
+---
+# Fresh cloud VMs (Proxmox/Terraform): wait for SSH and for cloud-init to
+# finish, otherwise apt is still locked by cloud-init's own package run.
+- name: Wait for the VMs to be ready
+  hosts: hadoop_cluster
+  gather_facts: no
+  become: yes
+  tasks:
+    - name: Wait for SSH
+      wait_for_connection:
+        timeout: 300
+
+    - name: Wait for cloud-init to finish
+      command: cloud-init status --wait
+      register: cloud_init
+      changed_when: false
+      failed_when: false   # only used to wait (rc 2 = done with warnings)
+
+- name: Base OS setup (Java, hadoop user, SSH, /etc/hosts)
+  hosts: hadoop_cluster
+  become: yes
+  roles:
+    - common
+
+- name: Install and configure Hadoop on every node
+  hosts: hadoop_cluster
+  become: yes
+  roles:
+    - hadoop
+
+- name: Format the NameNode (master only, first run only)
+  hosts: masters
+  become: yes
+  roles:
+    - format_master
+
+- name: Install MySQL server and create Hive metastore database
+  hosts: masters
+  become: yes
+  roles:
+    - mysql
+
+- name: Install and configure Apache Hive (master only)
+  hosts: masters
+  become: yes
+  roles:
+    - hive
+
+- name: Install the ZooKeeper quorum (shared by HBase HA, Kafka and JanusGraph)
+  hosts: zookeepers
+  become: yes
+  roles:
+    - zookeeper
+
+- name: Install and configure HBase in high availability (every node)
+  hosts: hadoop_cluster
+  become: yes
+  roles:
+    - hbase
+
+- name: Install Kafka brokers (ZooKeeper mode, shared quorum)
+  hosts: kafka_brokers
+  become: yes
+  roles:
+    - kafka
+
+- name: Install Jupyter and the INGTopic streaming notebook (master only)
+  hosts: masters
+  become: yes
+  roles:
+    - jupyter
+
+- name: Install JanusGraph Server on top of HBase (master only)
+  hosts: masters
+  become: yes
+  roles:
+    - janusgraph
+
+- import_playbook: playbooks/start_cluster.yml
+
+# Cluster is now installed, configured, and formatted.
+# Start it (first time and every time after) with:
+#   ansible-playbook -i inventory.proxmox.ini playbooks/start_cluster.yml
+# Kafka streaming lab (only ZooKeeper + Kafka, no HDFS/HBase needed):
+#   ansible-playbook -i inventory.proxmox.ini playbooks/start_kafka.yml
+# JanusGraph lab (ZooKeeper + HDFS + HBase + JanusGraph Server):
+#   ansible-playbook -i inventory.proxmox.ini playbooks/start_janusgraph.yml

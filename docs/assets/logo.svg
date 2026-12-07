@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200" role="img" aria-labelledby="title desc">
+  <title id="title">Hadoop As Code (HAC)</title>
+  <desc id="desc">Three server nodes linked in a cluster: one master in orange, two data nodes in blue.</desc>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#1e293b"/>
+      <stop offset="1" stop-color="#0f172a"/>
+    </linearGradient>
+  </defs>
+
+  <rect x="4" y="4" width="192" height="192" rx="40" fill="url(#bg)"/>
+
+  <!-- cluster links -->
+  <g stroke="#64748b" stroke-width="5" stroke-linecap="round">
+    <line x1="100" y1="68" x2="56" y2="132"/>
+    <line x1="100" y1="68" x2="144" y2="132"/>
+    <line x1="68" y1="146" x2="132" y2="146"/>
+  </g>
+
+  <!-- master node -->
+  <g transform="translate(70 30)">
+    <rect width="60" height="44" rx="9" fill="#f97316"/>
+    <rect x="9" y="10" width="42" height="7" rx="3.5" fill="#fff" opacity=".9"/>
+    <rect x="9" y="25" width="42" height="7" rx="3.5" fill="#fff" opacity=".9"/>
+    <circle cx="44" cy="13.5" r="2.4" fill="#f97316"/>
+    <circle cx="44" cy="28.5" r="2.4" fill="#f97316"/>
+  </g>
+
+  <!-- datanode 1 -->
+  <g transform="translate(26 124)">
+    <rect width="60" height="44" rx="9" fill="#38bdf8"/>
+    <rect x="9" y="10" width="42" height="7" rx="3.5" fill="#fff" opacity=".9"/>
+    <rect x="9" y="25" width="42" height="7" rx="3.5" fill="#fff" opacity=".9"/>
+    <circle cx="44" cy="13.5" r="2.4" fill="#38bdf8"/>
+    <circle cx="44" cy="28.5" r="2.4" fill="#38bdf8"/>
+  </g>
+
+  <!-- datanode 2 -->
+  <g transform="translate(114 124)">
+    <rect width="60" height="44" rx="9" fill="#38bdf8"/>
+    <rect x="9" y="10" width="42" height="7" rx="3.5" fill="#fff" opacity=".9"/>
+    <rect x="9" y="25" width="42" height="7" rx="3.5" fill="#fff" opacity=".9"/>
+    <circle cx="44" cy="13.5" r="2.4" fill="#38bdf8"/>
+    <circle cx="44" cy="28.5" r="2.4" fill="#38bdf8"/>
+  </g>
+</svg>

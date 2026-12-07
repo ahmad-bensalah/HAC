@@ -1,0 +1,157 @@
+---
+# ansible/playbooks/start_cluster.yml
+# Order: ZooKeeper quorum -> HDFS -> YARN -> Hive -> HBase HA
+# Run whenever you want to bring the cluster up (e.g. after the VMs were
+# rebooted or started again in Proxmox).
+# Safe to run again on a running cluster: each daemon is started only if it
+# is not already running.
+#
+# Usage:
+#   cd ansible
+#   ansible-playbook -i inventory.proxmox.ini playbooks/start_cluster.yml
+
+- name: Start the ZooKeeper quorum (needed by HBase HA)
+  hosts: zookeepers
+  become: yes
+  become_user: "{{ hadoop_user }}"
+  tasks:
+    - name: Start ZooKeeper and wait for the quorum
+      include_role:
+        name: zookeeper
+        tasks_from: start
+
+- name: Start Hadoop cluster
+  hosts: masters
+  become: yes
+  become_user: "{{ hadoop_user }}"
+  environment:
+    JAVA_HOME: "{{ java_home }}"
+    HADOOP_HOME: "{{ hadoop_home }}"
+    HADOOP_CONF_DIR: "{{ hadoop_home }}/etc/hadoop"
+    HIVE_HOME: "{{ hive_home }}"
+    HBASE_HOME: "{{ hbase_home }}"
+  tasks:
+
+    # ----- HDFS ----------------------------------------------------------
+    # [x] in the patterns so pgrep does not match its own shell.
+    - name: Check whether the NameNode is already running
+      shell: "pgrep -f 'proc_[n]amenode'"
+      register: namenode_running
+      failed_when: false
+      changed_when: false
+
+    - name: Start HDFS (NameNode + DataNodes)
+      shell: "{{ hadoop_home }}/sbin/start-dfs.sh"
+      when: namenode_running.rc != 0
+
+    - name: Wait for HDFS to leave safe mode
+      shell: "{{ hadoop_home }}/bin/hdfs dfsadmin -safemode wait"
+      register: safemode
+      until: safemode.rc == 0
+      retries: 12
+      delay: 5
+      changed_when: false
+
+    # ----- YARN ----------------------------------------------------------
+    - name: Check whether the ResourceManager is already running
+      shell: "pgrep -f 'proc_[r]esourcemanager'"
+      register: rm_running
+      failed_when: false
+      changed_when: false
+
+    - name: Start YARN (ResourceManager + NodeManagers)
+      shell: "{{ hadoop_home }}/sbin/start-yarn.sh"
+      when: rm_running.rc != 0
+
+    - name: Check whether the JobHistory server is already running
+      shell: "pgrep -f 'proc_[h]istoryserver'"
+      register: jhs_running
+      failed_when: false
+      changed_when: false
+
+    - name: Start JobHistory server
+      shell: "{{ hadoop_home }}/bin/mapred --daemon start historyserver"
+      when: jhs_running.rc != 0
+
+    # ----- Hive ----------------------------------------------------------
+    # set -e: the marker file is only written if every command succeeded.
+    - name: Create Hive HDFS directories (first run only)
+      shell: |
+        set -e
+        {{ hadoop_home }}/bin/hdfs dfs -mkdir -p /user/hive/warehouse
+        {{ hadoop_home }}/bin/hdfs dfs -mkdir -p /tmp/hive
+        {{ hadoop_home }}/bin/hdfs dfs -chmod 777 /user/hive/warehouse
+        {{ hadoop_home }}/bin/hdfs dfs -chmod 777 /tmp/hive
+        touch {{ hadoop_install_dir }}/.hive_hdfs_dirs_created
+      args:
+        creates: "{{ hadoop_install_dir }}/.hive_hdfs_dirs_created"
+
+    - name: Check whether the Hive Metastore is already running
+      shell: "pgrep -f 'org[.]apache[.]hadoop[.]hive[.]metastore[.]HiveMetaStore'"
+      register: metastore_running
+      failed_when: false
+      changed_when: false
+
+    - name: Start Hive Metastore
+      shell: "nohup {{ hive_home }}/bin/hive --service metastore > {{ hadoop_install_dir }}/hive-metastore.log 2>&1 &"
+      args:
+        chdir: "{{ hadoop_install_dir }}"
+      when: metastore_running.rc != 0
+
+    - name: Wait for the Hive Metastore to listen on port {{ hive_metastore_port }}
+      wait_for:
+        port: "{{ hive_metastore_port }}"
+        timeout: 180
+
+    - name: Check whether HiveServer2 is already running
+      shell: "pgrep -f 'org[.]apache[.]hive[.]service[.]server[.]HiveServer2'"
+      register: hs2_running
+      failed_when: false
+      changed_when: false
+
+    - name: Start HiveServer2
+      shell: "nohup {{ hive_home }}/bin/hive --service hiveserver2 > {{ hadoop_install_dir }}/hiveserver2.log 2>&1 &"
+      args:
+        chdir: "{{ hadoop_install_dir }}"
+      when: hs2_running.rc != 0
+
+    # ----- HBase ---------------------------------------------------------
+    - name: Check whether HBase is installed
+      stat:
+        path: "{{ hbase_home }}/bin/start-hbase.sh"
+      register: hbase_installed
+
+    - name: Check whether an HMaster is already running
+      shell: "pgrep -f -- '-Dproc_[m]aster'"
+      register: hmaster_running
+      failed_when: false
+      changed_when: false
+      when: hbase_installed.stat.exists
+
+    - name: Start HBase HA (HMaster actif + HMaster de secours + RegionServers)
+      shell: "{{ hbase_home }}/bin/start-hbase.sh"
+      when: hbase_installed.stat.exists and hmaster_running.rc != 0
+
+    - name: Wait until HBase has an active master and its RegionServers
+      shell: "echo status | {{ hbase_home }}/bin/hbase shell -n 2>/dev/null | grep 'active master'"
+      register: hbase_status
+      until: hbase_status.rc == 0 and ((hbase_status.stdout | regex_search('(\\d+) servers', '\\1')) or ['0']) | first | int >= (groups['datanodes'] | length)
+      retries: 30
+      delay: 5
+      changed_when: false
+      when: hbase_installed.stat.exists
+
+- name: Check Hadoop daemons on all nodes
+  hosts: hadoop_cluster
+  become: yes
+  become_user: "{{ hadoop_user }}"
+  tasks:
+
+    - name: Show running Java processes on {{ inventory_hostname }}
+      shell: "{{ java_home }}/bin/jps"
+      register: jps_out
+      changed_when: false
+
+    - name: Print jps output for {{ inventory_hostname }}
+      debug:
+        msg: "{{ inventory_hostname }}: {{ jps_out.stdout_lines }}"

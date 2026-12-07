@@ -1,0 +1,108 @@
+---
+# roles/hive/tasks/main.yml
+# Install and configure Apache Hive with MySQL metastore
+
+- name: Download Hive {{ hive_version }} tarball
+  get_url:
+    url: "{{ hive_mirror }}"
+    dest: "/tmp/apache-hive-{{ hive_version }}-bin.tar.gz"
+    timeout: 600
+  register: hive_dl
+  retries: 3
+  delay: 10
+  until: hive_dl is succeeded
+
+- name: Extract Hive tarball
+  unarchive:
+    src: "/tmp/apache-hive-{{ hive_version }}-bin.tar.gz"
+    dest: "{{ hadoop_install_dir }}"
+    remote_src: yes
+    owner: "{{ hadoop_user }}"
+    group: "{{ hadoop_user }}"
+    creates: "{{ hadoop_install_dir }}/apache-hive-{{ hive_version }}-bin"
+
+- name: Create Hive symlink
+  file:
+    src: "{{ hadoop_install_dir }}/apache-hive-{{ hive_version }}-bin"
+    dest: "{{ hive_home }}"
+    state: link
+    owner: "{{ hadoop_user }}"
+    group: "{{ hadoop_user }}"
+    force: yes
+
+- name: Download MySQL Connector/J JAR directly into Hive lib
+  get_url:
+    url: "{{ mysql_connector_url }}"
+    dest: "{{ hive_home }}/lib/mysql-connector-j-{{ mysql_connector_version }}.jar"
+    timeout: 300
+    owner: "{{ hadoop_user }}"
+    group: "{{ hadoop_user }}"
+    mode: "0644"
+  register: connector_dl
+  retries: 3
+  delay: 10
+  until: connector_dl is succeeded
+
+- name: Ensure Hive lib directory has correct ownership
+  file:
+    path: "{{ hive_home }}/lib"
+    owner: "{{ hadoop_user }}"
+    group: "{{ hadoop_user }}"
+    recurse: yes
+    state: directory
+
+# Hive 3.1.3 ships guava-19, Hadoop 3.3.6 needs guava-27: replace it once.
+- name: Replace Hive's old Guava JAR with Hadoop's (first run only)
+  shell: |
+    set -e
+    rm -f {{ hive_home }}/lib/guava-*.jar
+    cp {{ hadoop_home }}/share/hadoop/common/lib/guava-*.jar {{ hive_home }}/lib/
+    touch {{ hive_home }}/lib/.guava_fixed
+  become_user: "{{ hadoop_user }}"
+  args:
+    creates: "{{ hive_home }}/lib/.guava_fixed"
+
+- name: Create hive-site.xml from template
+  template:
+    src: hive-site.xml.j2
+    dest: "{{ hive_home }}/conf/hive-site.xml"
+    owner: "{{ hadoop_user }}"
+    group: "{{ hadoop_user }}"
+    mode: '0644'
+
+- name: Add Hive environment variables to hadoop user profile
+  blockinfile:
+    path: "{{ hadoop_install_dir }}/.bashrc"
+    marker: "# {mark} HIVE ENVIRONMENT"
+    block: |
+      export HIVE_HOME={{ hive_home }}
+      export PATH=$PATH:$HIVE_HOME/bin
+    create: yes
+    owner: "{{ hadoop_user }}"
+    group: "{{ hadoop_user }}"
+
+# -info exits 0 only when the schema already exists in MySQL.
+- name: Check whether the Hive metastore schema already exists
+  command: "{{ hive_home }}/bin/schematool -dbType mysql -info"
+  args:
+    chdir: "{{ hadoop_install_dir }}"
+  become_user: "{{ hadoop_user }}"
+  environment:
+    JAVA_HOME: "{{ java_home }}"
+    HIVE_HOME: "{{ hive_home }}"
+    HADOOP_HOME: "{{ hadoop_home }}"
+  register: schema_info
+  failed_when: false
+  changed_when: false
+
+# No ignore_errors: if this fails, the metastore cannot work, so stop here.
+- name: Initialize Hive metastore schema
+  command: "{{ hive_home }}/bin/schematool -dbType mysql -initSchema"
+  args:
+    chdir: "{{ hadoop_install_dir }}"
+  become_user: "{{ hadoop_user }}"
+  environment:
+    JAVA_HOME: "{{ java_home }}"
+    HIVE_HOME: "{{ hive_home }}"
+    HADOOP_HOME: "{{ hadoop_home }}"
+  when: schema_info.rc != 0

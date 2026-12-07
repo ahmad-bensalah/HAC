@@ -1,0 +1,52 @@
+---
+# roles/mysql/tasks/main.yml
+# Install MySQL and create Hive metastore database
+#
+# On Ubuntu 22.04, MySQL root authenticates with auth_socket (OS user root,
+# over the unix socket), not with a password. So every admin task below logs
+# in through the socket as OS root (become: yes). The password is also passed:
+# auth_socket ignores it, and it is used if root was switched to a password
+# plugin on an older install.
+
+- name: Install MySQL server
+  apt:
+    name:
+      - mysql-server
+      - python3-pymysql
+    state: present
+    update_cache: yes
+    cache_valid_time: 3600
+
+- name: Start and enable MySQL service
+  systemd:
+    name: mysql
+    state: started
+    enabled: yes
+
+- name: Create Hive metastore database
+  mysql_db:
+    name: "{{ hive_metastore_db }}"
+    state: present
+    login_user: root
+    login_password: "{{ mysql_root_password }}"
+    login_unix_socket: /var/run/mysqld/mysqld.sock
+
+- name: Create Hive metastore user
+  mysql_user:
+    name: "{{ hive_metastore_user }}"
+    password: "{{ hive_metastore_password }}"
+    priv: "{{ hive_metastore_db }}.*:ALL"
+    host: "%"
+    state: present
+    login_user: root
+    login_password: "{{ mysql_root_password }}"
+    login_unix_socket: /var/run/mysqld/mysqld.sock
+  no_log: true
+
+- name: Flush MySQL privileges
+  mysql_query:
+    login_user: root
+    login_password: "{{ mysql_root_password }}"
+    login_unix_socket: /var/run/mysqld/mysqld.sock
+    query: FLUSH PRIVILEGES
+  changed_when: false
